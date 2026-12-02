@@ -1,6 +1,7 @@
 """Tests for views, config flow and token rotation."""
 
 import asyncio
+import uuid
 from unittest.mock import patch
 
 from homeassistant.components.calendar import DATA_COMPONENT, CalendarEntity, CalendarEvent
@@ -96,6 +97,21 @@ async def test_feed_ok_404_and_etag(
     assert (await client.get("/api/ical_export/wrong/all.ics")).status == 404
     assert (await client.get(f"/api/ical_export/{TOKEN}/other.ics")).status == 404
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_provider_returning_uuid_uid_does_not_break_feed(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+):
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    entity = hass.data[DATA_COMPONENT].get_entity("calendar.demo")
+    value = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    now = dt_util.now()
+    event = CalendarEvent(start=now, end=now, summary="Demo", uid=value)
+    with patch.object(type(entity), "async_get_events", return_value=[event]):
+        resp = await client.get(f"/api/ical_export/{TOKEN}/all.ics")
+    assert resp.status == 200
+    assert f"UID:{value}@ical_export" in await resp.text()
 
 
 async def test_failing_calendar_without_cache_returns_503(

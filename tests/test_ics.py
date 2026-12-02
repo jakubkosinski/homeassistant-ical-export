@@ -1,5 +1,6 @@
 """Tests for the RFC 5545 serializer."""
 
+import uuid
 from datetime import UTC, date, datetime, timedelta, timezone
 
 from icalendar import Calendar
@@ -75,3 +76,10 @@ def test_uid_with_control_chars_cannot_inject_lines():
     assert not list(event.walk("VALARM"))
     assert "X-EVIL" not in event
     assert "X-EVIL" not in body.replace("\r\n", "")
+
+
+def test_uid_given_as_uuid_object_is_serialized():
+    value = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    event = IcsEvent(NOW, NOW, "x", uid=value)  # type: ignore[arg-type]
+    assert make_uid(event) == f"{value}@ical_export"
+    assert f"UID:{value}@ical_export" in build_calendar("c", [event], now=NOW)

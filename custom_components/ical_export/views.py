@@ -75,8 +75,9 @@ async def _fetch(
             start=e.start,
             end=e.end,
             summary=e.summary,
-            uid=e.uid,
-            recurrence_id=e.recurrence_id,
+            # Some providers put non-str objects (e.g. uuid.UUID) here despite the type hint.
+            uid=str(e.uid) if e.uid else None,
+            recurrence_id=str(e.recurrence_id) if e.recurrence_id else None,
             description=e.description,
             location=e.location,
             source=entity_id,

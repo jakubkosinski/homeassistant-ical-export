@@ -74,7 +74,7 @@ def make_uid(event: IcsEvent) -> str:
     control characters (e.g. CRLF) is replaced by a hash to prevent injecting lines.
     """
     if event.uid:
-        base = event.uid
+        base = str(event.uid)
         if event.recurrence_id:
             base = f"{base}_{event.recurrence_id}"
         if _has_control_chars(base):
