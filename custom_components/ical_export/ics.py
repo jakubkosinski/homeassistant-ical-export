@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import html
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from html.parser import HTMLParser
 
 PRODID = "-//ical_export//Home Assistant//EN"
 
@@ -34,6 +37,117 @@ def escape_text(value: str) -> str:
         .replace("\n", "\\n")
         .replace("\r", "\\n")
     )
+
+
+# Only these tags mark a value as HTML, so plain text such as "a < b" is left alone.
+_HTML_TAG = re.compile(
+    r"</?(?:a|b|i|u|s|p|br|hr|div|span|font|strong|em|small|sub|sup|code|pre|blockquote"
+    r"|h[1-6]|ul|ol|li|table|thead|tbody|tr|td|th|img)\b[^>]*>",
+    re.IGNORECASE,
+)
+_ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);", re.IGNORECASE)
+_BLOCK_TAGS = frozenset(
+    {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre", "table", "tr", "hr"}
+)
+_LIST_TAGS = frozenset({"ul", "ol"})
+
+
+class _TextExtractor(HTMLParser):
+    """Collect the text of an HTML fragment, with line breaks where blocks end."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.text = ""
+        self.lists = 0
+        self.link: tuple[str, int] | None = None  # (href, where its text starts)
+
+    def _at_line_start(self) -> bool:
+        return self.text.rstrip(" ").endswith("\n") or not self.text.strip(" ")
+
+    def _newline(self) -> None:
+        if not self._at_line_start():
+            self.text += "\n"
+
+    def _end_link(self) -> None:
+        if self.link is None:
+            return
+        href, start = self.link
+        self.link = None
+        label = self.text[start:].strip()
+        if not label:
+            if self.text and not self.text[-1].isspace():
+                self.text += " "
+            self.text += href
+        elif label not in (href, href.removeprefix("mailto:")):
+            self.text = f"{self.text.rstrip()}: {href}"
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "br":
+            self.text += "\n"
+        elif tag == "a":
+            self._end_link()
+            href = (dict(attrs).get("href") or "").strip()
+            if href:
+                self.link = (href, len(self.text))
+        elif tag in _LIST_TAGS:
+            self._newline()
+            self.lists += 1
+        elif tag in _BLOCK_TAGS:
+            self._newline()
+            if tag == "li":
+                self.text += "  " * max(self.lists - 1, 0) + "\u2022 "
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)  # <br/> is one line break, not two
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "br":
+            self.text += "\n"
+        elif tag == "a":
+            self._end_link()
+        elif tag in _LIST_TAGS:
+            self.lists = max(self.lists - 1, 0)
+            self._newline()
+        elif tag in _BLOCK_TAGS:
+            self._newline()
+
+    def handle_data(self, data: str) -> None:
+        data = data.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
+        if not data.strip():
+            if not self._at_line_start() and not self.text.endswith(" "):
+                self.text += " "
+            return
+        data = re.sub(r"[ \t\f\v]+", " ", data).replace("\n ", "\n")
+        if self._at_line_start():
+            data = data.lstrip()
+        elif self.text.endswith(" "):
+            data = data.lstrip(" ")
+        self.text += data
+
+    def close(self) -> None:
+        super().close()
+        self._end_link()
+
+
+def html_to_text(value: str | None) -> str:
+    """Return a description as plain text, since calendar apps show HTML markup as-is.
+
+    Values without HTML markup are returned unchanged.
+    """
+    if not value:
+        return ""
+    if not _HTML_TAG.search(value) and all(
+        html.unescape(entity) == entity for entity in _ENTITY.findall(value)
+    ):
+        return value
+    parser = _TextExtractor()
+    try:
+        parser.feed(value)
+        parser.close()
+    except Exception:  # noqa: BLE001 - one odd description must not break the feed
+        return value
+    lines = [line.rstrip() for line in parser.text.split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def fold(line: str) -> str:
@@ -114,8 +228,9 @@ def build_calendar(
             f"DTEND{end_param}:{end_val}",
             f"SUMMARY:{escape_text(event.summary or '')}",
         ]
-        if event.description:
-            lines.append(f"DESCRIPTION:{escape_text(event.description)}")
+        description = html_to_text(event.description)
+        if description:
+            lines.append(f"DESCRIPTION:{escape_text(description)}")
         if event.location:
             lines.append(f"LOCATION:{escape_text(event.location)}")
         lines.append("END:VEVENT")
