@@ -10,6 +10,7 @@ from custom_components.ical_export.ics import (
     build_calendar,
     escape_text,
     fold,
+    html_to_text,
     make_uid,
 )
 
@@ -83,3 +84,61 @@ def test_uid_given_as_uuid_object_is_serialized():
     event = IcsEvent(NOW, NOW, "x", uid=value)  # type: ignore[arg-type]
     assert make_uid(event) == f"{value}@ical_export"
     assert f"UID:{value}@ical_export" in build_calendar("c", [event], now=NOW)
+
+
+NEWSLETTER = (
+    '<h4 dir="ltr"><b>Bake Sale</b></h4><br><br><p>Join us &amp; bring a treat!</p>'
+    "<ul><li><strong>March 6, 2026</strong></li><li><strong>3:00 PM, Main Hall</strong></li></ul>"
+    '<p>Questions? <a href="https://example.com/signup" target="_blank">'
+    "<u>Sign up here</u></a>.</p>"
+)
+
+
+def test_html_description_becomes_plain_text():
+    assert html_to_text(NEWSLETTER) == (
+        "Bake Sale\n"
+        "\n"
+        "Join us & bring a treat!\n"
+        "\u2022 March 6, 2026\n"
+        "\u2022 3:00 PM, Main Hall\n"
+        "Questions? Sign up here: https://example.com/signup."
+    )
+
+
+def test_html_lists_line_breaks_and_links():
+    nested = "<ul><li>Bring<ul><li>water</li><li>a snack</li></ul></li><li>Shoes</li></ul>"
+    assert html_to_text(nested) == "\u2022 Bring\n  \u2022 water\n  \u2022 a snack\n\u2022 Shoes"
+    for br in ("<br>", "<br/>", "<br />", "<BR>", "</br>"):
+        assert html_to_text(f"One{br}Two") == "One\nTwo"
+    assert html_to_text("A<br><br><br><br>B<p></p><div></div>C") == "A\n\nB\nC"
+    assert html_to_text('<a href="https://example.com">https://example.com</a>') == (
+        "https://example.com"
+    )
+    assert html_to_text('<a href="mailto:a@example.com">a@example.com</a>') == "a@example.com"
+    assert html_to_text("<p>caf&eacute;&nbsp;&lt;3 &#8211; 3 < 5</p>") == (
+        "caf\u00e9 <3 \u2013 3 < 5"
+    )
+
+
+def test_malformed_html_keeps_its_text():
+    assert html_to_text("<p>Bring <b>forms<p>and <i>fees</ul></div>") == "Bring forms\nand fees"
+    assert html_to_text('<p>Sign up <a href="https://example.com">here') == (
+        "Sign up here: https://example.com"
+    )
+
+
+def test_plain_description_is_unchanged():
+    for text in ("Line1\n\n\n  Line2  ", "a < b", "Tom & Jerry, 5 > 4", "R&D; meeting"):
+        assert html_to_text(text) == text
+    assert html_to_text(None) == ""
+    assert html_to_text("") == ""
+
+
+def test_html_description_is_exported_as_text():
+    events = [
+        IcsEvent(NOW, NOW, "Sale", uid="a", description=NEWSLETTER),
+        IcsEvent(NOW, NOW, "Empty", uid="b", description="<p><br></p>"),
+    ]
+    items = list(Calendar.from_ical(build_calendar("c", events, now=NOW)).walk("VEVENT"))
+    assert str(items[0]["DESCRIPTION"]) == html_to_text(NEWSLETTER)
+    assert "DESCRIPTION" not in items[1]
